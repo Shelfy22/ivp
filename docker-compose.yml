@@ -1,0 +1,40 @@
+name: ivp-indexer
+services:
+  ivp-indexer:
+    build: .
+    image: ivp-indexer:1.0.0
+    restart: unless-stopped
+    env_file: ${IVP_ENV_FILE:-.env}
+    command: ["uvicorn", "ivp_indexer.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    networks: [ai-net]
+    expose: ["8000"]
+    volumes:
+      - ./secrets:/run/secrets:ro
+    tmpfs:
+      - /app/tmp:uid=10001,gid=10001,size=2147483648
+    mem_limit: 512m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 45s
+  ivp-worker:
+    image: ivp-indexer:1.0.0
+    build: .
+    restart: unless-stopped
+    env_file: ${IVP_ENV_FILE:-.env}
+    command: ["python", "-m", "ivp_indexer.worker"]
+    networks: [ai-net]
+    volumes:
+      - ./secrets:/run/secrets:ro
+      - ivp-tmp:/app/tmp
+    mem_limit: 2g
+    cpus: 1.0
+    stop_grace_period: 150s
+networks:
+  ai-net:
+    external: true
+volumes:
+  ivp-tmp:

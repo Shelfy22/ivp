@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.egg-info/
+tmp/
+secrets/*
+!secrets/.gitkeep
+dist/
+n8n/
+*.zip

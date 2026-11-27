@@ -1,0 +1,10 @@
+{
+  "rows": 100001,
+  "chunks": 20000,
+  "xlsx_bytes": 2369641,
+  "seconds": 18.172,
+  "baseline_rss_mib": 77.02,
+  "peak_rss_mib": 95.74,
+  "platform": "nt",
+  "scope": "Synthetic XLSX parsing + chunking; excludes embeddings/Qdrant/Docker"
+}
