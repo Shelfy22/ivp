@@ -335,7 +335,7 @@ class Sync:
     def run_articles(self, job, report):
         from .articles import Articles, index_article
 
-        stats = {"total": 0, "new": 0, "updated": 0, "unchanged": 0, "errors": 0}
+        stats = {"total": 0, "new": 0, "updated": 0, "unchanged": 0, "skipped": 0, "errors": 0}
         report["articles"] = stats
         client = Articles(self.settings)
         try:

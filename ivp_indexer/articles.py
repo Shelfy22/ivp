@@ -115,9 +115,17 @@ def index_article(sync, record, options):
     article_id = str(record["id"])
     filename = f"IVP_{article_id}.md"
     key = "ivp_article:" + filename.lower()
+    if "desc" not in record and "short" not in record:
+        raise ValueError("IVP article response has no text fields")
     body = extract_text(str(record.get("desc") or record.get("short") or ""))
     if not body:
-        raise ValueError("IVP article has no text")
+        return {
+            "file_name": filename,
+            "source_key": key,
+            "status": "SKIPPED",
+            "reason": "empty_article",
+            "chunks_created": 0,
+        }
     title = str(record.get("name") or record.get("name_en") or article_id)
     kind = str(record.get("TypeDocName") or "Справка iPRO")
     url = s.ivp_api_url.rstrip("/") + "/" + quote(article_id, safe="")

@@ -132,3 +132,38 @@ def test_failed_embedding_keeps_existing_state(settings):
         index_article(sync, {"id": 1, "name": "Тест", "desc": "new"}, {})
     assert files.data[key]["active_version"] == "old"
     assert files.data[key]["pending"][1] == "staging"
+
+
+@pytest.mark.parametrize("body", ["", "   ", "<p>&nbsp;</p>", None])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_empty_article_is_skipped_and_preserves_existing_version(settings, body, dry_run):
+    files = MemoryFiles()
+    key = "ivp_article:ivp_3994.md"
+    files.data[key] = {"active_version": "old", "indexed_at": "yes"}
+    sync = SimpleNamespace(settings=settings, files=files)
+    result = index_article(sync, {"id": 3994, "desc": body}, {"dry_run": dry_run})
+    assert result["status"] == "SKIPPED" and result["reason"] == "empty_article"
+    assert files.data[key] == {"active_version": "old", "indexed_at": "yes"}
+
+
+def test_missing_text_fields_are_an_error(settings):
+    with pytest.raises(ValueError, match="no text fields"):
+        index_article(SimpleNamespace(settings=settings), {"id": 3994}, {})
+
+
+def test_empty_article_counted_once_without_retries(settings, monkeypatch):
+    from ivp_indexer.sync import Sync
+
+    calls = []
+    records = []
+    monkeypatch.setattr(Articles, "listing", lambda _: iter([{"id": 3994}]))
+    monkeypatch.setattr(Articles, "detail", lambda _, item: calls.append(item) or {**item, "desc": ""})
+    sync = SimpleNamespace(
+        settings=settings,
+        guard=lambda **kwargs: None,
+        jobs=SimpleNamespace(file_result=lambda job, key, result: records.append(result)),
+    )
+    report = {"errors": 0, "chunks_created": 0}
+    Sync.run_articles(sync, {"id": "job", "options": {"dry_run": True}}, report)
+    assert report["errors"] == 0 and report["articles"]["skipped"] == 1
+    assert len(calls) == 1 and records[0]["reason"] == "empty_article"
