@@ -20,6 +20,7 @@ def settings(tmp_path):
         sync_startup_id="test-container",
         document_max_attempts=1,
         http_retries=1,
+        enable_ivp_articles=False,
     )
 
 

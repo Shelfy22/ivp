@@ -119,13 +119,13 @@ class Files:
         with self.db.transaction() as c:
             rows = c.execute(
                 "SELECT source_key,file_name FROM ivp_indexer_files WHERE collection=%s "
-                "AND NOT(source_key=ANY(%s))",
+                "AND source_key LIKE 'oneteam:%%' AND NOT(source_key=ANY(%s))",
                 (self.collection, list(seen)),
             ).fetchall()
             if not dry_run:
                 c.execute(
                     "UPDATE ivp_indexer_files SET status='MISSING',missing_since=COALESCE(missing_since,%s) "
-                    "WHERE collection=%s AND NOT(source_key=ANY(%s))",
+                    "WHERE collection=%s AND source_key LIKE 'oneteam:%%' AND NOT(source_key=ANY(%s))",
                     (scan_started, self.collection, list(seen)),
                 )
             return rows

@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     sftp_known_hosts_path: str = ""
     sftp_root_path: str = "/OneTeam_docs"
     sftp_timeout: float = Field(30, gt=0)
+    enable_ivp_articles: bool = True
+    ivp_api_url: str = "https://idev.etm.ru/api/ipro/info/news"
+    ivp_api_code: int = 28
+    ivp_class120: str = "4010,4020,402010,402020,402030,402031,402040,402050,402060,402070,402080,402090"
+    ivp_page_size: int = Field(30, ge=1, le=1000)
+    ivp_max_pages: int = Field(10000, ge=1)
     http_timeout: float = Field(120, gt=0)
     http_retries: int = Field(3, ge=1)
     qdrant_url: str = "http://qdrant:6333"

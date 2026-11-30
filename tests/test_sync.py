@@ -248,3 +248,26 @@ def test_worker_completes_queue_and_prevents_second_executor(db, jobs, settings,
     monkeypatch.setattr("ivp_indexer.worker.Sync", FakeSync)
     assert Worker(db, jobs, settings).once()
     assert jobs.get(UUID(queued["job_id"]))["status"] == "completed"
+
+
+@pytest.mark.postgres
+def test_articles_use_same_sync_and_are_not_marked_missing(pipeline, jobs, monkeypatch):
+    sync, _, _ = pipeline
+    sync.settings = sync.settings.model_copy(update={"enable_ivp_articles": True})
+    article = {"id": 1037, "name": "Статья", "desc": "Текст статьи", "TypeDocName": "Справка"}
+    monkeypatch.setattr("ivp_indexer.articles.Articles.listing", lambda _: iter([article]))
+    monkeypatch.setattr("ivp_indexer.articles.Articles.detail", lambda _, item: item)
+    report = run_job(sync, jobs)
+    assert report["articles"]["new"] == 1
+    key = "ivp_article:ivp_1037.md"
+    old_version = sync.files.get(key)["active_version"]
+    report = run_job(sync, jobs)
+    assert report["missing"] == 0 and report["articles"]["unchanged"] == 1
+    assert sync.files.get(key)["status"] == "UNCHANGED"
+    article["desc"] = "Изменённая статья"
+    report = run_job(sync, jobs)
+    assert report["articles"]["updated"] == 1
+    assert sync.files.get(key)["active_version"] != old_version
+    sync.sftp.listing = lambda: []
+    run_job(sync, jobs)
+    assert sync.files.get(key)["status"] == "UNCHANGED"

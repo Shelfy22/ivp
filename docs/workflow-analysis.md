@@ -14,7 +14,7 @@
   last_sync_status, last_error, indexed_at, last_seen_at, last_seen_execution, is_active,
   created_at, sync_updated_at.
 - Ключи: `oneteam:<lower-file-name>` и `ivp_article:<lower-file-name>`.
-  Новый SFTP worker управляет только OneTeam, не затрагивая отдельные IVP-статьи.
+  SFTP-ветка управляет OneTeam; отдельная ветка статьи ИВП обрабатывает записи из API по ID.
 - Модель insert/query: `qwen3-embedder-ft:latest`, 1024 измерения.
 - Коллекция `ivp_documentation`, unnamed Dense Cosine и sparse `bm25` с IDF.
 - BM25 document inference: `{text: ..., model: 'qdrant/bm25'}`.

@@ -326,6 +326,50 @@ class Sync:
             report["missing"] = len(missing)
             for file in missing:
                 self.jobs.file_result(job["id"], file["source_key"], {**file, "status": "MISSING"})
+        if self.settings.enable_ivp_articles and not options.get("source_key"):
+            self.run_articles(job, report)
         report["duration_seconds"] = time.monotonic() - started
         report["dry_run"] = options.get("dry_run", False)
         return report
+
+    def run_articles(self, job, report):
+        from .articles import Articles, index_article
+
+        stats = {"total": 0, "new": 0, "updated": 0, "unchanged": 0, "errors": 0}
+        report["articles"] = stats
+        client = Articles(self.settings)
+        try:
+            for item in client.listing():
+                self.guard()
+                stats["total"] += 1
+                key = "ivp_article:ivp_" + str(item["id"]).lower() + ".md"
+                for attempt in range(self.settings.document_max_attempts):
+                    try:
+                        result = index_article(self, client.detail(item), job["options"])
+                        break
+                    except Exception as exc:
+                        self.guard()
+                        result = {
+                            "source_key": key,
+                            "status": "ERROR",
+                            "error": type(exc).__name__,
+                            "attempts": attempt + 1,
+                        }
+                        if not job["options"].get("dry_run"):
+                            if self.files.get(key):
+                                self.files.error(key, type(exc).__name__)
+                            self.recover()
+                        if attempt + 1 < self.settings.document_max_attempts:
+                            time.sleep(min(2**attempt, 8))
+                name = result["status"].lower()
+                stats["errors" if name == "error" else name] += 1
+                report["errors"] += int(name == "error")
+                report["chunks_created"] += result.get("chunks_created", 0)
+                self.jobs.file_result(job["id"], key, result)
+        except Exception as exc:
+            self.guard()
+            stats["errors"] += 1
+            stats["listing_error"] = type(exc).__name__
+            report["errors"] += 1
+        finally:
+            client.close()
