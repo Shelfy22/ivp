@@ -26,6 +26,7 @@ class FakeQdrant:
             raise RuntimeError("simulated qdrant failure")
         data = self.versions.setdefault((key, version), {"active": False, "count": 0})
         data["count"] = start + len(chunks)
+        data["metadata"] = dict(metadata)
 
     def verify(self, key, version, count):
         assert self.versions[key, version]["count"] == count
@@ -271,3 +272,27 @@ def test_articles_use_same_sync_and_are_not_marked_missing(pipeline, jobs, monke
     sync.sftp.listing = lambda: []
     run_job(sync, jobs)
     assert sync.files.get(key)["status"] == "UNCHANGED"
+
+
+@pytest.mark.postgres
+def test_article_path_change_updates_active_version_with_real_database(pipeline, jobs, monkeypatch):
+    sync, _, _ = pipeline
+    sync.settings = sync.settings.model_copy(update={"enable_ivp_articles": True})
+    article = {"id": 88, "name": "Тема", "desc": "Текст", "_ivp_query_classes": ["4010"]}
+    monkeypatch.setattr("ivp_indexer.articles.Articles.listing", lambda _: iter([article]))
+    monkeypatch.setattr("ivp_indexer.articles.Articles.detail", lambda _, item: item)
+    assert run_job(sync, jobs)["articles"]["new"] == 1
+    key = "ivp_article:ivp_88.md"
+    first = sync.files.get(key)["active_version"]
+    assert sync.qdrant.versions[key, first]["metadata"]["article_section"] == "Часто задаваемые вопросы"
+    article["_ivp_query_classes"] = ["4020", "402010"]
+    assert run_job(sync, jobs)["articles"]["updated"] == 1
+    second = sync.files.get(key)["active_version"]
+    assert first != second
+    assert not sync.qdrant.versions[key, first]["active"]
+    assert sync.qdrant.versions[key, second]["active"]
+    assert (
+        sync.qdrant.versions[key, second]["metadata"]["article_section"]
+        == "База знаний - Управление каталогом"
+    )
+    assert run_job(sync, jobs)["articles"]["unchanged"] == 1

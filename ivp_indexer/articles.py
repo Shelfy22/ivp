@@ -12,6 +12,36 @@ from .parsers import Block
 from .repository import file_data, utcnow
 from .vectors import HTTP, batches
 
+ARTICLE_SECTIONS = {
+    "4010": "Часто задаваемые вопросы",
+    "4020": "База знаний",
+    "402010": "База знаний - Управление каталогом",
+    "402020": "База знаний - Улучшение поиска карточек в iPRO 3",
+    "402030": "База знаний - Интеграция",
+    "402031": "База знаний - Заявка EDI",
+    "402040": "База знаний - Маркетинг",
+    "402050": "База знаний - Коммуникации",
+    "402060": "База знаний - Вебинары",
+    "402070": "База знаний - Аналитика",
+    "402080": "База знаний - Начало работы в iPRO OneTeam",
+    "402090": "База знаний - Проекты",
+}
+
+
+def article_sections(class_codes):
+    """Use observed list-query classes, prefer specific classes over the 4020 parent."""
+    codes = sorted(set(class_codes))
+    sections = [
+        ARTICLE_SECTIONS[code]
+        for code in codes
+        if code in ARTICLE_SECTIONS
+        and not (
+            code == "4020"
+            and any(c.startswith("4020") and c != "4020" and c in ARTICLE_SECTIONS for c in codes)
+        )
+    ]
+    return codes, sections
+
 
 class TextExtractor(HTMLParser):
     def __init__(self):
@@ -87,13 +117,17 @@ class Articles(HTTP):
                 for record in rows:
                     key = str(record["id"]).lower()
                     if key not in seen:
-                        seen[key] = record
-                        yield record
+                        seen[key] = {**record, "_ivp_query_classes": set()}
+                    seen[key]["_ivp_query_classes"].add(category)
                 if len(rows) < s.ivp_page_size:
                     break
                 page += 1
             else:
                 raise ValueError("IVP pagination exceeded IVP_MAX_PAGES")
+        # Gather memberships first: a parent category can return the same article as a child.
+        for record in seen.values():
+            record["_ivp_query_classes"] = sorted(record["_ivp_query_classes"])
+            yield record
 
     def detail(self, record):
         url = self.settings.ivp_api_url.rstrip("/") + "/" + quote(str(record["id"]), safe="")
@@ -105,7 +139,8 @@ class Articles(HTTP):
             raise ValueError("IVP detail response is missing data")
         if data.get("id") is not None and str(data["id"]) != str(record["id"]):
             raise ValueError("IVP detail ID mismatch")
-        return {**record, **data}
+        # Preserve query provenance even if the detail response contains the same key.
+        return {**record, **data, "_ivp_query_classes": record.get("_ivp_query_classes", [])}
 
 
 def index_article(sync, record, options):
@@ -128,6 +163,7 @@ def index_article(sync, record, options):
         }
     title = str(record.get("name") or record.get("name_en") or article_id)
     kind = str(record.get("TypeDocName") or "Справка iPRO")
+    codes, sections = article_sections(record.get("_ivp_query_classes") or [])
     url = s.ivp_api_url.rstrip("/") + "/" + quote(article_id, safe="")
     text = f"# Метаданные справки iPRO\nНазвание: {title}\nID: {article_id}\nТип: {kind}\nДата: {record.get('date') or ''}\n\n# Содержимое\n{body}"
     meta = {
@@ -148,6 +184,9 @@ def index_article(sync, record, options):
         "excel_rows": "",
         "source_text_length": len(text),
         "class120": str(record.get("class120") or ""),
+        "article_class_codes": codes,
+        "article_sections": sections,
+        "article_section": sections[0] if sections else "",
     }
     sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
     meta_hash = digest_json(meta)

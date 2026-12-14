@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from ivp_indexer.articles import Articles, extract_text, index_article
+from ivp_indexer.articles import ARTICLE_SECTIONS, Articles, article_sections, extract_text, index_article
 
 
 def mock_client(settings, handler):
@@ -39,8 +39,10 @@ def test_all_classes_pagination_dedup_and_detail(settings):
     try:
         rows = list(client.listing())
         assert [r["id"] for r in rows] == [1, 2, 3]
+        assert rows[0]["_ivp_query_classes"] == ["4010", "402010"]
         assert client.detail(rows[0])["desc"] == "full"
-        assert len(calls) == 5
+        assert client.detail(rows[0])["_ivp_query_classes"] == ["4010", "402010"]
+        assert len(calls) == 6
     finally:
         client.close()
 
@@ -62,6 +64,42 @@ def test_html_extraction():
         extract_text("<p>Текст &amp; смысл</p><script>ignore</script><p>Конец</p>")
         == "Текст & смысл\n\nКонец"
     )
+
+
+@pytest.mark.parametrize("code,section", list(ARTICLE_SECTIONS.items()))
+def test_class_mapping(code, section):
+    assert article_sections([code]) == ([code], [section])
+
+
+def test_parent_suppressed_only_when_specific_child_is_observed():
+    codes, sections = article_sections(["4020", "402010", "402031", "4010", "402010"])
+    assert codes == ["4010", "4020", "402010", "402031"]
+    assert sections == [
+        "Часто задаваемые вопросы",
+        "База знаний - Управление каталогом",
+        "База знаний - Заявка EDI",
+    ]
+    assert article_sections(["4020"])[1] == ["База знаний"]
+    assert article_sections(["999"])[1] == []
+
+
+def test_later_class_membership_is_retained_and_detail_cannot_replace_it(settings):
+    settings = settings.model_copy(update={"ivp_class120": "4020,402010", "ivp_page_size": 30})
+
+    def handler(request):
+        if request.url.path.endswith("/7"):
+            return httpx.Response(
+                200, json={"data": {"id": 7, "desc": "full", "_ivp_query_classes": ["4010"]}}
+            )
+        return httpx.Response(200, json={"data": {"rows": [{"id": 7}]}})
+
+    client = mock_client(settings, handler)
+    try:
+        rows = list(client.listing())
+        assert len(rows) == 1
+        assert client.detail(rows[0])["_ivp_query_classes"] == ["4020", "402010"]
+    finally:
+        client.close()
 
 
 class MemoryFiles:
@@ -115,6 +153,43 @@ def test_article_new_unchanged_updated_dryrun_and_version_recovery(settings):
     updated = index_article(sync, {**record, "desc": "Другой текст"}, {})
     assert updated["status"] == "UPDATED" and len(points) == 2
     assert json.dumps(files.data, ensure_ascii=False).find("ivp_article:ivp_1037.md") >= 0
+
+
+def test_chunk_metadata_section_and_category_change_triggers_update(settings):
+    files = MemoryFiles()
+    uploaded = []
+
+    class Qdrant:
+        def upload(self, key, version, batch, vectors, meta, start):
+            uploaded.append(dict(meta))
+
+        def verify(self, key, version, count):
+            assert count > 0
+
+    def finalize(key, version, data):
+        files.data[key].update(
+            indexed_at="yes",
+            active_version=version,
+            content_sha256=data["sha256"],
+            metadata_sha256=data["metadata_sha256"],
+        )
+
+    sync = SimpleNamespace(
+        settings=settings,
+        files=files,
+        qdrant=Qdrant(),
+        embeddings=SimpleNamespace(embed=lambda texts: [[0.1] for _ in texts]),
+        guard=lambda **kw: None,
+        finalize=finalize,
+    )
+    article = {"id": 1, "name": "Тест", "desc": "Текст", "_ivp_query_classes": ["4020", "402010"]}
+    assert index_article(sync, article, {})["status"] == "NEW"
+    assert uploaded[-1]["article_section"] == "База знаний - Управление каталогом"
+    assert uploaded[-1]["article_sections"] == ["База знаний - Управление каталогом"]
+    assert uploaded[-1]["article_class_codes"] == ["4020", "402010"]
+    assert index_article(sync, article, {})["status"] == "UNCHANGED"
+    assert index_article(sync, {**article, "_ivp_query_classes": ["4010"]}, {})["status"] == "UPDATED"
+    assert uploaded[-1]["article_section"] == "Часто задаваемые вопросы"
 
 
 def test_failed_embedding_keeps_existing_state(settings):
