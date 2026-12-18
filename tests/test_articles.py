@@ -4,7 +4,15 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from ivp_indexer.articles import ARTICLE_SECTIONS, Articles, article_sections, extract_text, index_article
+from ivp_indexer.articles import (
+    ARTICLE_SECTIONS,
+    Articles,
+    article_chunks,
+    article_sections,
+    extract_article,
+    extract_text,
+    index_article,
+)
 
 
 def mock_client(settings, handler):
@@ -64,6 +72,74 @@ def test_html_extraction():
         extract_text("<p>Текст &amp; смысл</p><script>ignore</script><p>Конец</p>")
         == "Текст & смысл\n\nКонец"
     )
+
+
+def test_extract_real_href_nested_labels_images_mailto_and_entities():
+    markup = (
+        '<p>Заполните <a href="https://files.example/path?a=1&amp;b=2">шаблон <b>прав</b></a>. '
+        '<a href="mailto:test@example.org">Email</a><img src="data:image/png;base64,SECRET">'
+        '<script>ignored</script><a href="javascript:alert(1)">небезопасная</a></p>'
+    )
+    text, links = extract_article(markup)
+    assert "[шаблон прав](<https://files.example/path?a=1&b=2>)" in text
+    assert "[Email](<mailto:test@example.org>)" in text
+    assert "SECRET" not in text and "ignored" not in text and "небезопасная" in text
+    assert links == [
+        {"text": "шаблон прав", "url": "https://files.example/path?a=1&b=2"},
+        {"text": "Email", "url": "mailto:test@example.org"},
+    ]
+
+
+def test_relative_url_needs_explicit_ui_base():
+    text, links = extract_article('<a href="/download/file.docx">Шаблон</a>')
+    assert text == "Шаблон"
+    assert links == [{"text": "Шаблон", "url": "/download/file.docx", "unresolved": True}]
+    text, links = extract_article('<a href="/download/file.docx">Шаблон</a>', "https://ui.example/")
+    assert text == "[Шаблон](<https://ui.example/download/file.docx>)"
+    assert links[0]["url"] == "https://ui.example/download/file.docx"
+
+
+def test_missing_invalid_href_and_multiline_label():
+    text, links = extract_article(
+        '<a href>Без адреса</a> <a href="https://[bad">Ошибочная</a> '
+        '<a href="https://example.test/a">Скачать<br> файл</a>'
+    )
+    assert "Без адреса" in text and "Ошибочная" in text
+    assert "[Скачать файл](<https://example.test/a>)" in text
+    assert links == [{"text": "Скачать файл", "url": "https://example.test/a"}]
+
+
+@pytest.mark.parametrize("prefix", range(0, 130, 7))
+def test_links_survive_boundaries_and_article_text_is_not_lost(prefix):
+    import random
+    import string
+
+    generator = random.Random(100 + prefix)
+    link = "[образец](<https://files.example/download?q=123>)"
+    text = (
+        "".join(generator.choices(string.ascii_letters, k=prefix))
+        + link
+        + "".join(generator.choices(string.ascii_letters, k=170))
+    )
+    out = list(
+        article_chunks(text, 80, 15, [{"text": "образец", "url": "https://files.example/download?q=123"}])
+    )
+    assert all(len(chunk.text) <= 80 for chunk in out)
+    assert any(link in chunk.text for chunk in out)
+    # Every original position is covered despite reducing overlap around links.
+    position = 0
+    for chunk in out:
+        idx = text.find(chunk.text, max(0, position - 80))
+        assert idx >= 0 and idx <= position
+        position = max(position, idx + len(chunk.text))
+    assert position == len(text)
+
+
+def test_link_longer_than_chunk_remains_in_metadata(settings):
+    link = "https://example.test/" + "x" * 1000
+    text, links = extract_article(f'<a href="{link}">Ссылка</a>')
+    assert links[0]["url"] == link
+    assert all(len(c.text) <= 900 for c in article_chunks(text, 900, 120, links))
 
 
 @pytest.mark.parametrize("code,section", list(ARTICLE_SECTIONS.items()))
@@ -190,6 +266,52 @@ def test_chunk_metadata_section_and_category_change_triggers_update(settings):
     assert index_article(sync, article, {})["status"] == "UNCHANGED"
     assert index_article(sync, {**article, "_ivp_query_classes": ["4010"]}, {})["status"] == "UPDATED"
     assert uploaded[-1]["article_section"] == "Часто задаваемые вопросы"
+
+
+def test_link_only_change_updates_article_and_every_chunk_contains_link_metadata(settings):
+    files = MemoryFiles()
+    uploaded = []
+
+    class Qdrant:
+        def upload(self, key, version, batch, vectors, meta, start):
+            uploaded.extend((chunk.text, dict(meta)) for chunk in batch)
+
+        def verify(self, key, version, count):
+            assert count > 0
+
+    def finalize(key, version, data):
+        files.data[key].update(
+            indexed_at="yes",
+            active_version=version,
+            content_sha256=data["sha256"],
+            metadata_sha256=data["metadata_sha256"],
+        )
+
+    sync = SimpleNamespace(
+        settings=settings,
+        files=files,
+        qdrant=Qdrant(),
+        embeddings=SimpleNamespace(embed=lambda texts: [[0.1] for _ in texts]),
+        guard=lambda **kw: None,
+        finalize=finalize,
+    )
+    article = {
+        "id": 4344,
+        "name": "Тема",
+        "_ivp_query_classes": ["4010"],
+        "desc": 'текст <a href="https://files.example/old">шаблон</a> ' + "X" * 1800,
+    }
+    assert index_article(sync, article, {})["status"] == "NEW"
+    assert any("[шаблон](<https://files.example/old>)" in text for text, _ in uploaded)
+    assert all(
+        meta["article_links"] == [{"text": "шаблон", "url": "https://files.example/old"}]
+        for _, meta in uploaded
+    )
+    assert index_article(sync, article, {})["status"] == "UNCHANGED"
+    article["desc"] = article["desc"].replace("/old", "/new")
+    assert index_article(sync, article, {"dry_run": True})["status"] == "UPDATED"
+    assert index_article(sync, article, {})["status"] == "UPDATED"
+    assert uploaded[-1][1]["article_links"][0]["url"] == "https://files.example/new"
 
 
 def test_failed_embedding_keeps_existing_state(settings):

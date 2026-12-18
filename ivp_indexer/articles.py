@@ -5,7 +5,7 @@ import re
 import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 from .chunking import chunks
 from .parsers import Block
@@ -44,20 +44,55 @@ def article_sections(class_codes):
 
 
 class TextExtractor(HTMLParser):
-    def __init__(self):
+    def __init__(self, base_url=""):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.hidden = 0
+        self.base_url = base_url
+        self.anchor = None
+        self.links = []
+
+    def finish_anchor(self):
+        if self.anchor is None:
+            return
+        index, href = self.anchor
+        raw_label = "".join(self.parts[index:])
+        label = " ".join(raw_label.split())
+        if label and href:
+            # A relative URL requires an explicitly configured browser/UI base.
+            try:
+                target = urljoin(self.base_url, href) if self.base_url else href
+                parsed = urlsplit(target)
+            except ValueError:
+                self.anchor = None
+                return
+            if parsed.scheme.lower() in {"http", "https", "mailto"} and (
+                parsed.scheme.lower() == "mailto" or parsed.netloc
+            ):
+                escaped_label = label.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+                escaped_url = quote(target, safe=":/?#[]@!$&'()*+,;=%-._~")
+                leading = raw_label[: len(raw_label) - len(raw_label.lstrip())]
+                trailing = raw_label[len(raw_label.rstrip()) :]
+                self.parts[index:] = [f"{leading}[{escaped_label}](<{escaped_url}>){trailing}"]
+                self.links.append({"text": label, "url": target})
+            elif not parsed.scheme:
+                self.links.append({"text": label, "url": href, "unresolved": True})
+        self.anchor = None
 
     def handle_starttag(self, tag, attrs):
         if tag in {"script", "style"}:
             self.hidden += 1
+        elif tag == "a" and not self.hidden:
+            self.finish_anchor()
+            self.anchor = (len(self.parts), (dict(attrs).get("href") or "").strip())
         elif tag in {"br", "p", "li", "tr", "h1", "h2", "h3"} and not self.hidden:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
         if tag in {"script", "style"} and self.hidden:
             self.hidden -= 1
+        elif tag == "a" and not self.hidden:
+            self.finish_anchor()
         elif tag in {"p", "li", "tr", "h1", "h2", "h3"} and not self.hidden:
             self.parts.append("\n")
 
@@ -66,10 +101,49 @@ class TextExtractor(HTMLParser):
             self.parts.append(data)
 
 
-def extract_text(value):
-    parser = TextExtractor()
+def extract_article(value, base_url=""):
+    parser = TextExtractor(base_url)
     parser.feed(value)
-    return re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip()
+    parser.close()
+    parser.finish_anchor()
+    return re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip(), parser.links
+
+
+def extract_text(value):
+    return extract_article(value)[0]
+
+
+def article_chunks(text, size, overlap, links):
+    """Keep fitting Markdown links intact at chunk boundaries; preserve overlap when possible."""
+    if not links:
+        yield from chunks([Block(text)], size, overlap)
+        return
+    spans = []
+    for match in re.finditer(r"\[(?:\\.|[^\]\\])*\]\(<[^>\n]*>\)", text):
+        if match.end() - match.start() <= size:
+            spans.append((match.start(), match.end()))
+    start = 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            for sep in ("\n\n", "\n", ". ", "; ", " "):
+                pos = text.rfind(sep, start + max(overlap + 1, size // 2), end)
+                if pos >= 0:
+                    end = pos + len(sep)
+                    break
+            for left, right in spans:
+                if left < end < right:
+                    end = left if left > start else right
+                    break
+        yield Block(text[start:end])
+        if end >= len(text):
+            break
+        next_start = max(start + 1, end - overlap)
+        for left, right in spans:
+            if left < next_start < right:
+                next_start = left if left > start else right
+                break
+        start = next_start
 
 
 @dataclass
@@ -152,7 +226,9 @@ def index_article(sync, record, options):
     key = "ivp_article:" + filename.lower()
     if "desc" not in record and "short" not in record:
         raise ValueError("IVP article response has no text fields")
-    body = extract_text(str(record.get("desc") or record.get("short") or ""))
+    body, links = extract_article(
+        str(record.get("desc") or record.get("short") or ""), s.ivp_article_base_url
+    )
     if not body:
         return {
             "file_name": filename,
@@ -188,6 +264,8 @@ def index_article(sync, record, options):
         "article_sections": sections,
         "article_section": sections[0] if sections else "",
     }
+    if links:
+        meta["article_links"] = links
     sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
     meta_hash = digest_json(meta)
     state = sync.files.get(key)
@@ -222,7 +300,8 @@ def index_article(sync, record, options):
     meta["content_sha256"] = sha
     count = 0
     for batch in batches(
-        chunks([Block(text)], s.chunk_size, s.chunk_overlap), min(s.embedding_batch_size, s.qdrant_batch_size)
+        article_chunks(text, s.chunk_size, s.chunk_overlap, links),
+        min(s.embedding_batch_size, s.qdrant_batch_size),
     ):
         sync.guard(check_database=True)
         vectors = sync.embeddings.embed([chunk.text for chunk in batch])

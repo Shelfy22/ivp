@@ -296,3 +296,28 @@ def test_article_path_change_updates_active_version_with_real_database(pipeline,
         == "База знаний - Управление каталогом"
     )
     assert run_job(sync, jobs)["articles"]["unchanged"] == 1
+
+
+@pytest.mark.postgres
+def test_link_change_updates_real_database_and_active_qdrant_version(pipeline, jobs, monkeypatch):
+    sync, _, _ = pipeline
+    sync.settings = sync.settings.model_copy(update={"enable_ivp_articles": True})
+    article = {
+        "id": 4344,
+        "name": "Тема",
+        "desc": '<p><a href="https://files.test/v1">Шаблон</a></p>',
+        "_ivp_query_classes": ["4010"],
+    }
+    monkeypatch.setattr("ivp_indexer.articles.Articles.listing", lambda _: iter([article]))
+    monkeypatch.setattr("ivp_indexer.articles.Articles.detail", lambda _, item: item)
+    assert run_job(sync, jobs)["articles"]["new"] == 1
+    key = "ivp_article:ivp_4344.md"
+    first = sync.files.get(key)["active_version"]
+    assert sync.qdrant.versions[key, first]["metadata"]["article_links"][0]["url"] == "https://files.test/v1"
+    assert run_job(sync, jobs)["articles"]["unchanged"] == 1
+    article["desc"] = article["desc"].replace("/v1", "/v2")
+    assert run_job(sync, jobs)["articles"]["updated"] == 1
+    second = sync.files.get(key)["active_version"]
+    assert not sync.qdrant.versions[key, first]["active"]
+    assert sync.qdrant.versions[key, second]["active"]
+    assert sync.qdrant.versions[key, second]["metadata"]["article_links"][0]["url"] == "https://files.test/v2"

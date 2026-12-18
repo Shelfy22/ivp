@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     sftp_timeout: float = Field(30, gt=0)
     enable_ivp_articles: bool = True
     ivp_api_url: str = "https://idev.etm.ru/api/ipro/info/news"
+    ivp_article_base_url: str = ""
     ivp_api_code: int = 28
     ivp_class120: str = "4010,4020,402010,402020,402030,402031,402040,402050,402060,402070,402080,402090"
     ivp_page_size: int = Field(30, ge=1, le=1000)
